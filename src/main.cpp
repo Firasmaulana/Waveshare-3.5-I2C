@@ -122,18 +122,17 @@ void setup() {
 
   Wire.begin(I2C_SDA, I2C_SCL);
   
-  // --- TAMBAHAN: Setup AXP2101 PMU ---
-  // --- TAMBAHAN: Setup AXP2101 PMU ---
   if (PMU.init(Wire, I2C_SDA, I2C_SCL, 0x34)) {
     Serial.println("AXP2101 Ditemukan!");
     
-    // Perbaikan 1: Menggunakan setPowerKeyPressOffTime
+    // Set agar saat ditahan 4 detik, device mati total
     PMU.setPowerKeyPressOffTime(XPOWERS_POWEROFF_4S); 
     
+    // Reset semua status interupsi sisa
     PMU.clearIrqStatus();
     
-    // Perbaikan 2: Menggunakan enablePekeyShortPressIrq (PEK = Power Enable Key)
-   // PMU.enablePekeyShortPressIrq(); 
+    // --- PERBAIKAN: Aktifkan pendeteksi ketukan singkat (Short Press) ---
+    PMU.enableIRQ(XPOWERS_AXP2101_PKEY_SHORT_IRQ); 
   } else {
     Serial.println("Gagal menemukan AXP2101! Cek koneksi.");
   }
@@ -237,8 +236,10 @@ void loop() {
     read_sensor_data();
   }
 
-  PMU.getIrqStatus(); // WAJIB TAMBAH INI: Minta status terbaru dari IC via I2C
+  // --- PERBAIKAN: Ambil data status terbaru dari IC via I2C ---
+  PMU.getIrqStatus(); 
 
+  // --- Cek apakah tombol ditekan sebentar ---
   if (PMU.isPekeyShortPressIrq()) {
       isScreenOn = !isScreenOn; // Toggle status
       
@@ -250,7 +251,8 @@ void loop() {
           Serial.println("Layar MATI");
       }
       
-      PMU.clearIrqStatus(); // Reset status IRQ
+      // Reset status agar tidak dieksekusi berulang kali
+      PMU.clearIrqStatus(); 
   }
 
   delay(5);
