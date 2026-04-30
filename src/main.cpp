@@ -8,14 +8,22 @@
 #include <Arduino_GFX_Library.h>
 #include "TCA9554.h"
 #include "esp_lcd_touch_axs15231b.h"
-
+#include "RTClib.h"
 // --- TAMBAHAN: Library IC Power Management ---
 #include "XPowersLib.h"
 XPowersAXP2101 PMU;
+RTC_DS3231 rtc;
 bool isScreenOn = true; // Status layar saat ini
 
 // --- Variabel Global BME280 ---
 Adafruit_BME280 bme; 
+
+enum AppMode { MODE_UNKNOWN, MODE_BME, MODE_RTC };
+AppMode currentMode = MODE_UNKNOWN;
+
+// --- Variabel Global Label LVGL untuk RTC ---
+lv_obj_t * label_time;
+lv_obj_t * label_date;
 
 // --- Variabel Global Label LVGL ---
 lv_obj_t * label_pres; 
@@ -85,6 +93,64 @@ void my_touchpad_read(lv_indev_drv_t *indev_drv, lv_indev_data_t *data) {
   }
 }
 
+void build_bme_ui() {
+    lv_obj_clean(lv_scr_act()); // Bersihkan layar dari elemen sebelumnya
+
+    label_pres = lv_label_create(lv_scr_act());
+    lv_obj_set_style_text_color(label_pres, lv_color_hex(0x000000), 0); 
+    lv_obj_align(label_pres, LV_ALIGN_CENTER, 0, -60);
+
+    label_temp = lv_label_create(lv_scr_act());
+    lv_obj_set_style_text_color(label_temp, lv_color_hex(0x000000), 0); 
+    lv_obj_align(label_temp, LV_ALIGN_CENTER, 0, -20);
+
+    label_hum = lv_label_create(lv_scr_act());
+    lv_obj_set_style_text_color(label_hum, lv_color_hex(0x000000), 0); 
+    lv_obj_align(label_hum, LV_ALIGN_CENTER, 0, 20);
+
+    label_status = lv_label_create(lv_scr_act());
+    lv_obj_set_style_text_color(label_status, lv_color_hex(0x00FF00), 0); 
+    lv_obj_align(label_status, LV_ALIGN_CENTER, 0, 60);
+    
+    // Set teks awal
+    lv_label_set_text(label_pres, "Tekanan: -- hPa");
+    lv_label_set_text(label_temp, "Suhu: -- C");
+    lv_label_set_text(label_hum, "Kelembaban: -- %");
+    lv_label_set_text(label_status, "Mode: BME280 Aktif");
+}
+
+void build_rtc_ui() {
+    lv_obj_clean(lv_scr_act()); // Bersihkan layar
+
+    label_time = lv_label_create(lv_scr_act());
+    lv_obj_set_style_text_color(label_time, lv_color_hex(0x000000), 0); 
+    // Ubah ukuran font lebih besar jika diinginkan (opsional)
+    // lv_obj_set_style_text_font(label_time, &lv_font_montserrat_24, 0);
+    lv_obj_align(label_time, LV_ALIGN_CENTER, 0, -20);
+
+    label_date = lv_label_create(lv_scr_act());
+    lv_obj_set_style_text_color(label_date, lv_color_hex(0x000000), 0); 
+    lv_obj_align(label_date, LV_ALIGN_CENTER, 0, 20);
+
+    label_status = lv_label_create(lv_scr_act());
+    lv_obj_set_style_text_color(label_status, lv_color_hex(0x00FF00), 0); 
+    lv_obj_align(label_status, LV_ALIGN_CENTER, 0, 60);
+
+    lv_label_set_text(label_time, "Waktu: --:--:--");
+    lv_label_set_text(label_date, "Tanggal: --/--/----");
+    lv_label_set_text(label_status, "Mode: RTC DS3231 Aktif");
+}
+
+void read_rtc_data() {
+    DateTime now = rtc.now();
+    
+    // Format Waktu: HH:MM:SS
+    lv_label_set_text_fmt(label_time, "Waktu: %02d:%02d:%02d", now.hour(), now.minute(), now.second());
+    
+    // Format Tanggal: DD/MM/YYYY
+    lv_label_set_text_fmt(label_date, "Tanggal: %02d/%02d/%04d", now.day(), now.month(), now.year());
+}
+
 // --- Fungsi Pembacaan Sensor BME280 ---
 void read_sensor_data() {
   float temp = bme.readTemperature();
@@ -120,24 +186,23 @@ void setup() {
 
   Serial.begin(115200);
 
+  // Inisialisasi Bus I2C Utama
   Wire.begin(I2C_SDA, I2C_SCL);
   
+  // --- Setup AXP2101 PMU (Manajemen Daya) ---
   if (PMU.init(Wire, I2C_SDA, I2C_SCL, 0x34)) {
     Serial.println("AXP2101 Ditemukan!");
-    
     // Set agar saat ditahan 4 detik, device mati total
     PMU.setPowerKeyPressOffTime(XPOWERS_POWEROFF_4S); 
-    
-    // Reset semua status interupsi sisa
+    // Bersihkan status sisa interupsi
     PMU.clearIrqStatus();
-    
-    // --- PERBAIKAN: Aktifkan pendeteksi ketukan singkat (Short Press) ---
+    // Aktifkan interupsi deteksi tombol ditekan sebentar (short press)
     PMU.enableIRQ(XPOWERS_AXP2101_PKEY_SHORT_IRQ); 
   } else {
     Serial.println("Gagal menemukan AXP2101! Cek koneksi.");
   }
 
-  // Setup TCA9554
+  // --- Setup TCA9554 (IO Expander) ---
   TCA.begin();
   TCA.pinMode1(1, OUTPUT);
   TCA.write1(1, 1);
@@ -147,13 +212,7 @@ void setup() {
   TCA.write1(1, 1);
   delay(200);
 
-  // Inisialisasi BME280
-  unsigned status = bme.begin(0x76, &Wire);  
-  if (!status) {
-      Serial.println("Tidak dapat menemukan sensor BME280! Cek koneksi kabel.");
-  }
-
-  // Init Display
+  // --- Init Display (Hardware) ---
   if (!gfx->begin()) {
     Serial.println("gfx->begin() failed!");
   }
@@ -164,6 +223,7 @@ void setup() {
   digitalWrite(GFX_BL, HIGH); // Nyala awal
 #endif
 
+  // --- Init LVGL ---
   lv_init();
 
 #if LV_USE_LOG != 0
@@ -203,55 +263,86 @@ void setup() {
     indev_drv.type = LV_INDEV_TYPE_POINTER;
     indev_drv.read_cb = my_touchpad_read;
     lv_indev_drv_register(&indev_drv);
-
-    label_pres = lv_label_create(lv_scr_act());
-    lv_label_set_text(label_pres, "Tekanan: -- hPa");
-    lv_obj_set_style_text_color(label_pres, lv_color_hex(0x000000), 0); 
-    lv_obj_align(label_pres, LV_ALIGN_CENTER, 0, -60);
-
-    label_temp = lv_label_create(lv_scr_act());
-    lv_label_set_text(label_temp, "Suhu: -- C");
-    lv_obj_set_style_text_color(label_temp, lv_color_hex(0x000000), 0); 
-    lv_obj_align(label_temp, LV_ALIGN_CENTER, 0, -20);
-
-    label_hum = lv_label_create(lv_scr_act());
-    lv_label_set_text(label_hum, "Kelembaban: -- %");
-    lv_obj_set_style_text_color(label_hum, lv_color_hex(0x000000), 0); 
-    lv_obj_align(label_hum, LV_ALIGN_CENTER, 0, 20);
-
-    label_status = lv_label_create(lv_scr_act());
-    lv_label_set_text(label_status, "Status: --");
-    lv_obj_set_style_text_color(label_status, lv_color_hex(0x000000), 0); 
-    lv_obj_align(label_status, LV_ALIGN_CENTER, 0, 60);
   }
 
   Serial.println("Setup done");
 }
 
+void detect_and_switch_module() {
+    AppMode detectedMode = MODE_UNKNOWN;
+    uint8_t bmeAddr = 0;
+
+    // 1. Ping Alamat RTC (0x68)
+    Wire.beginTransmission(0x68);
+    if (Wire.endTransmission() == 0) {
+        detectedMode = MODE_RTC;
+    } 
+    // 2. Ping Alamat BME (0x76 atau 0x77)
+    else {
+        Wire.beginTransmission(0x76);
+        if (Wire.endTransmission() == 0) {
+            detectedMode = MODE_BME;
+            bmeAddr = 0x76;
+        } else {
+            Wire.beginTransmission(0x77);
+            if (Wire.endTransmission() == 0) {
+                detectedMode = MODE_BME;
+                bmeAddr = 0x77;
+            }
+        }
+    }
+
+    // 3. JIKA ADA PERUBAHAN FISIK (Modul ditukar / dicabut)
+    if (detectedMode != currentMode) {
+        Serial.println("⚠️ Perubahan Modul Terdeteksi!");
+        currentMode = detectedMode; // Perbarui status saat ini
+
+        if (currentMode == MODE_RTC) {
+            Serial.println("-> Beralih ke UI RTC DS3231");
+            rtc.begin(&Wire); // Wajib inisialisasi ulang library
+            build_rtc_ui();   // Gambar UI RTC
+        } 
+        else if (currentMode == MODE_BME) {
+            Serial.println("-> Beralih ke UI BME280");
+            bme.begin(bmeAddr, &Wire); // Wajib inisialisasi ulang library
+            build_bme_ui();            // Gambar UI BME
+        } 
+        else {
+            Serial.println("-> Modul Dicabut (Kosong)");
+            lv_obj_clean(lv_scr_act()); // Bersihkan layar total
+            
+            label_status = lv_label_create(lv_scr_act());
+            lv_label_set_text(label_status, "TIDAK ADA MODUL!\nSilakan pasang sensor.");
+            lv_obj_set_style_text_align(label_status, LV_TEXT_ALIGN_CENTER, 0);
+            lv_obj_set_style_text_color(label_status, lv_color_hex(0xFF0000), 0);
+            lv_obj_align(label_status, LV_ALIGN_CENTER, 0, 0);
+        }
+    }
+}
+
 void loop() {
   lv_timer_handler(); 
 
-  if (millis() - lastSensorRead >= sensorInterval) {
+  // --- Interval Pembaruan (Setiap 1000ms / 1 Detik) ---
+  if (millis() - lastSensorRead >= 1000) { 
     lastSensorRead = millis();
-    read_sensor_data();
+    
+    // 1. Pantau terus menerus apakah modul diganti/dicabut
+    detect_and_switch_module();
+
+    // 2. Baca data berdasarkan modul yang sedang menancap
+    if (currentMode == MODE_BME) {
+        read_sensor_data();
+    } else if (currentMode == MODE_RTC) {
+        read_rtc_data();
+    }
   }
 
-  // --- PERBAIKAN: Ambil data status terbaru dari IC via I2C ---
+  // --- Deteksi Tombol PWR dari AXP2101 (Tetap Berjalan) ---
   PMU.getIrqStatus(); 
-
-  // --- Cek apakah tombol ditekan sebentar ---
   if (PMU.isPekeyShortPressIrq()) {
-      isScreenOn = !isScreenOn; // Toggle status
-      
-      if (isScreenOn) {
-          digitalWrite(GFX_BL, HIGH); 
-          Serial.println("Layar NYALA");
-      } else {
-          digitalWrite(GFX_BL, LOW);  
-          Serial.println("Layar MATI");
-      }
-      
-      // Reset status agar tidak dieksekusi berulang kali
+      isScreenOn = !isScreenOn; 
+      digitalWrite(GFX_BL, isScreenOn ? HIGH : LOW);
       PMU.clearIrqStatus(); 
   }
 
